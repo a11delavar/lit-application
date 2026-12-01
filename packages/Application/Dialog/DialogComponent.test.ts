@@ -103,13 +103,16 @@ function defineDialog<TResult = unknown>(overrides: ActionOverrides = {}, closin
 		override cancellationAction() {
 			return overrides.cancellation ? overrides.cancellation() : super.cancellationAction()
 		}
+		execute(actionKey: DialogActionKey) {
+			return this.executeAction(actionKey)
+		}
 	}
 	return TestDialog
 }
 
 const liveInstances = new Set<DialogComponent<any, any>>()
 
-async function open<TResult>(Ctor: new () => DialogComponent<void, TResult>) {
+async function open<TDialog extends DialogComponent<void, any>>(Ctor: new () => TDialog) {
 	const instance = new Ctor()
 	liveInstances.add(instance)
 	const promise = instance.confirm()
@@ -355,6 +358,72 @@ describe('DialogComponent', () => {
 			await expect(promise).resolves.toEqual('ok')
 			expect(primary.action).toHaveBeenCalledOnce()
 			expect(dialog.executingAction).toBeUndefined()
+		})
+	})
+
+	describe('executeAction', () => {
+		it('should resolve with the result of the action and leave the dialog open', async () => {
+			const { instance, dialog, promise } = await open(defineDialog<string>({ primary: () => 'saved' }))
+
+			await expect(instance.execute(DialogActionKey.Primary)).resolves.toEqual({ result: 'saved' })
+
+			expect(dialog.open).toBe(true)
+			await expect(settled(promise)).resolves.toEqual({ status: 'pending' })
+		})
+
+		it('should mark the action as executing while it runs', async () => {
+			let observed: DialogActionKey | undefined
+			const { instance, dialog } = await open(defineDialog<string>({ primary: () => { observed = dialog.executingAction; return 'saved' } }))
+
+			await instance.execute(DialogActionKey.Primary)
+
+			expect(observed).toBe(DialogActionKey.Primary)
+			expect(dialog.executingAction).toBeUndefined()
+		})
+
+		it('should pass what the action throws to the error handler, reject with it and leave the dialog open', async () => {
+			const error = new Error('network down')
+			const { instance, dialog, promise } = await open(defineDialog({ primary: () => { throw error } }))
+
+			await expect(instance.execute(DialogActionKey.Primary)).rejects.toBe(error)
+
+			expect(CapturingDefaultHandler.lastError).toBe(error)
+			expect(dialog.open).toBe(true)
+			await expect(settled(promise)).resolves.toEqual({ status: 'pending' })
+		})
+
+		it('should wrap an action resolving with nothing, telling it from an ignored one', async () => {
+			const { instance } = await open(defineDialog({ primary: () => undefined }))
+
+			await expect(instance.execute(DialogActionKey.Primary)).resolves.toEqual({ result: undefined })
+		})
+
+		it('should be ignored while an action is running, resolving with nothing', async () => {
+			let resolve!: (value: string) => void
+			const primary = vi.fn(() => new Promise<string>(r => resolve = r))
+			const { instance, dialog, promise } = await open(defineDialog<string>({ primary }))
+
+			void dialog.handleAction(DialogActionKey.Primary)
+			const execution = instance.execute(DialogActionKey.Primary)
+			resolve('ok')
+
+			await expect(execution).resolves.toBeUndefined()
+			await expect(promise).resolves.toBe('ok')
+			expect(primary).toHaveBeenCalledOnce()
+		})
+
+		it('should keep the dialog from running another action meanwhile', async () => {
+			let resolve!: (value: string) => void
+			const primary = vi.fn(() => new Promise<string>(r => resolve = r))
+			const { instance, dialog, promise } = await open(defineDialog<string>({ primary }))
+
+			const execution = instance.execute(DialogActionKey.Primary)
+			void dialog.handleAction(DialogActionKey.Primary)
+			resolve('saved')
+
+			await expect(execution).resolves.toEqual({ result: 'saved' })
+			expect(primary).toHaveBeenCalledOnce()
+			await expect(settled(promise)).resolves.toEqual({ status: 'pending' })
 		})
 	})
 

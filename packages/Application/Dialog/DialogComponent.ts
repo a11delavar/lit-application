@@ -276,6 +276,17 @@ export abstract class DialogComponent<T extends DialogParameters = void, TResult
 	 * An action is ignored while it is running, and while another is running unless it cancels.
 	 */
 	protected readonly handleAction = async (actionKey: DialogActionKey) => {
+		const execution = await this.executeAction(actionKey)
+		if (execution && (!this.dialogElement.manualClose || actionKey === DialogActionKey.Cancellation)) {
+			this.close(execution.result)
+		}
+	}
+
+	/**
+	 * Runs the action of the key like `handleAction` but leaves the dialog open, e.g. to save without closing.
+	 * Resolves with the action's result, or with nothing when the action is ignored as one is running.
+	 */
+	protected async executeAction(actionKey: DialogActionKey): Promise<{ readonly result: DialogResult<TResult> } | undefined> {
 		const actionByKey = new Map([
 			[DialogActionKey.Primary, this.primaryAction],
 			[DialogActionKey.Secondary, this.secondaryAction],
@@ -289,16 +300,13 @@ export abstract class DialogComponent<T extends DialogParameters = void, TResult
 		}
 
 		if (this.executingActions.has(actionKey) || (this.executingActions.size && actionKey !== DialogActionKey.Cancellation)) {
-			return
+			return undefined
 		}
 
 		try {
 			this.executingActions.add(actionKey)
 			this.dialogElement.executingAction = actionKey
-			const result = await action()
-			if (!this.dialogElement.manualClose || actionKey === DialogActionKey.Cancellation) {
-				this.close(result)
-			}
+			return { result: await action() }
 		} catch (e: any) {
 			this.handleError(e)
 			throw e
